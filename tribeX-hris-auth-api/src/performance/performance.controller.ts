@@ -14,6 +14,7 @@ import {
   PipUpdateDto, ReviewPipUpdateDto, ApproveItemDto, ReviewItemDto, AddCommentDto,
   PatchViolationDto, CycleSettingsDto, CreateViolationRuleDto, CreateBonusRuleDto,
   CreateCycleDto, PatchCycleDto, PatchGoalDto, GoalProgressDto, RejectGoalDto,
+  TerminatePipDto, SelfAssessmentDto, SendReminderDto, TagPromotionDto,
 } from './dto/performance.dto';
 
 const EMPLOYEE  = ['Active Employee', 'Employee'];
@@ -290,6 +291,45 @@ export class PerformanceController {
   @UseGuards(RolesGuard) @Roles(...MANAGER)
   @ApiOperation({ summary: 'Manager: Review PIP update' })
   reviewPipUpdate(@Param('update_id') updateId: string, @Req() req: any, @Body() dto: ReviewPipUpdateDto) { return this.performanceService.reviewPipUpdate(updateId, req.user.sub_userid, dto); }
+
+  @Patch('pip/:id/terminate')
+  @UseGuards(RolesGuard) @Roles(...HR_ONLY)
+  @ApiOperation({ summary: 'HR: Process termination after failed PIP — triggers offboarding touchpoint' })
+  terminatePip(@Param('id') id: string, @Req() req: any, @Body() dto: TerminatePipDto) { return this.performanceService.terminatePip(id, req.user.sub_userid, req.user.company_id, dto); }
+
+  // ── Self-Assessment ───────────────────────────────────────────────────────
+  @Post('evaluations/self-assessment')
+  @UseGuards(RolesGuard) @Roles(...EMPLOYEE)
+  @ApiOperation({ summary: 'Employee: Submit year-end self-assessment' })
+  submitSelfAssessment(@Req() req: any, @Body() dto: SelfAssessmentDto) { return this.performanceService.submitSelfAssessment(req.user.sub_userid, req.user.company_id, dto); }
+
+  @Get('evaluations/self-assessment/my')
+  @UseGuards(RolesGuard) @Roles(...EMPLOYEE)
+  @ApiOperation({ summary: 'Employee: Get my self-assessment for active cycle' })
+  getMySelfAssessment(@Req() req: any) { return this.performanceService.getMySelfAssessment(req.user.sub_userid, req.user.company_id); }
+
+  // ── Reminders ─────────────────────────────────────────────────────────────
+  @Post('hr/reminders')
+  @UseGuards(RolesGuard) @Roles(...HR_ONLY)
+  @ApiOperation({ summary: 'HR: Send reminder notifications to employees who have not submitted' })
+  sendReminders(@Req() req: any, @Body() dto: SendReminderDto) { return this.performanceService.sendReminders(req.user.company_id, req.user.sub_userid, dto); }
+
+  @Get('hr/pending-submissions')
+  @UseGuards(RolesGuard) @Roles(...HR_ONLY)
+  @ApiOperation({ summary: 'HR: List employees who have not submitted mid-year or year-end' })
+  @ApiQuery({ name: 'stage', required: false })
+  getPendingSubmissions(@Req() req: any, @Query('stage') stage?: string) { return this.performanceService.getPendingSubmissions(req.user.company_id, stage); }
+
+  // ── Promotion Candidates ──────────────────────────────────────────────────
+  @Get('hr/promotion-candidates')
+  @UseGuards(RolesGuard) @Roles(...HR_ONLY)
+  @ApiOperation({ summary: 'HR: List employees eligible for promotion based on year-end results' })
+  getPromotionCandidates(@Req() req: any) { return this.performanceService.getPromotionCandidates(req.user.company_id); }
+
+  @Patch('hr/promotion-candidates/:user_id/tag')
+  @UseGuards(RolesGuard) @Roles(...HR_ONLY)
+  @ApiOperation({ summary: 'HR: Tag employee as promotion candidate in their profile' })
+  tagPromotionCandidate(@Param('user_id') userId: string, @Req() req: any, @Body() dto: TagPromotionDto) { return this.performanceService.tagPromotionCandidate(userId, req.user.sub_userid, req.user.company_id, dto); }
 
   // ── Rewards ───────────────────────────────────────────────────────────────
   @Get('rewards')

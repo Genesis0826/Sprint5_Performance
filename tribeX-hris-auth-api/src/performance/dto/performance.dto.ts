@@ -1,5 +1,5 @@
 import { IsString, IsOptional, IsNumber, IsBoolean, IsArray, IsEnum, Min, Max, IsUUID, IsDateString, ValidateNested } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Type, Transform } from 'class-transformer';
 
 export class CreateGoalDto {
   @IsOptional() @IsString() user_id?: string;
@@ -27,7 +27,7 @@ export class CreateEvaluationDto {
   @IsString() review_period: string;
   @IsNumber() scale_rating: number;
   @IsString() rating_status: string;
-  @IsOptional() @IsString() perf_comments?: string;
+  @IsOptional() @IsString() @Transform(({ value }) => value ?? '') perf_comments?: string;
   @IsOptional() @IsArray() @ValidateNested({ each: true }) @Type(() => CreateEvaluationGoalResultDto) goal_results?: CreateEvaluationGoalResultDto[];
   @IsOptional() @ValidateNested() @Type(() => EvaluationRecommendationsDto) recommendations?: EvaluationRecommendationsDto;
 }
@@ -139,4 +139,23 @@ export class GoalProgressDto {
 
 export class RejectGoalDto {
   @IsOptional() @IsString() reason?: string;
+}
+
+export class TerminatePipDto {
+  @IsOptional() @IsString() reason?: string;
+}
+
+export class SelfAssessmentDto {
+  @IsArray() goal_results: { perf_goals_id: string; completed: boolean; self_notes?: string }[];
+  @IsOptional() @IsString() self_comments?: string;
+}
+
+export class SendReminderDto {
+  @IsArray() user_ids: string[];
+  @IsOptional() @IsString() message?: string;
+}
+
+export class TagPromotionDto {
+  
+  @IsOptional() @IsString() notes?: string;
 }

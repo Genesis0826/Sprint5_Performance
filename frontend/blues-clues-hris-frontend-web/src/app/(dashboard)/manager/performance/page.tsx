@@ -191,7 +191,7 @@ export default function ManagerPerformancePage() {
           review_type: "MANAGER",
           scale_rating: rating,
           rating_status: rating >= 3 ? "PASS" : "FAIL",
-          review_period: "MID_YEAR",
+          review_period: "YEAR_END",
           perf_comments: comments,
           recommendations: {
             promotion: recommendations.promotion,

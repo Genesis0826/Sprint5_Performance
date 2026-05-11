@@ -110,6 +110,23 @@ export default function HROfficerPerformancePage() {
   const [hrDashboard, setHrDashboard] = useState<any>(null);
   const [employees, setEmployees] = useState<any[]>([]);
 
+  // Promotion candidates
+  const [promotionCandidates, setPromotionCandidates] = useState<any[]>([]);
+  const [taggingId, setTaggingId] = useState<string | null>(null);
+
+  // Reminders
+  const [pendingSubmissions, setPendingSubmissions] = useState<any[]>([]);
+  const [reminderModalOpen, setReminderModalOpen] = useState(false);
+  const [selectedForReminder, setSelectedForReminder] = useState<string[]>([]);
+  const [sendingReminder, setSendingReminder] = useState(false);
+
+  // PIP termination
+  const [terminateModalOpen, setTerminateModalOpen] = useState(false);
+  const [terminatePipId, setTerminatePipId] = useState<string | null>(null);
+  const [terminateEmployeeName, setTerminateEmployeeName] = useState("");
+  const [terminateReason, setTerminateReason] = useState("");
+  const [terminating, setTerminating] = useState(false);
+
   // Modals
   const [violationModalOpen, setViolationModalOpen] = useState(false);
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
@@ -135,8 +152,10 @@ export default function HROfficerPerformancePage() {
       authFetch(`${API_BASE_URL}/performance/violations`).then(r => r.json()),
       authFetch(`${API_BASE_URL}/performance/rewards`).then(r => r.json()),
       authFetch(`${API_BASE_URL}/timekeeping/employees`).then(r => r.json()),
+      authFetch(`${API_BASE_URL}/performance/hr/promotion-candidates`).then(r => r.json()).catch(() => []),
+      authFetch(`${API_BASE_URL}/performance/hr/pending-submissions`).then(r => r.json()).catch(() => []),
     ])
-      .then(([dash, approvalsData, violationsData, rewardsData, empData]) => {
+      .then(([dash, approvalsData, violationsData, rewardsData, empData, promoData, pendingData]) => {
         setHrDashboard(dash);
         setApprovals(Array.isArray(approvalsData) ? approvalsData.map(mapApproval) : []);
         setViolations(Array.isArray(violationsData) ? violationsData.map(mapViolation) : []);
@@ -146,6 +165,8 @@ export default function HROfficerPerformancePage() {
         if (emps.length > 0) {
           setViolationForm(f => ({ ...f, employee: `${emps[0].first_name} ${emps[0].last_name}` }));
         }
+        setPromotionCandidates(Array.isArray(promoData) ? promoData : []);
+        setPendingSubmissions(Array.isArray(pendingData) ? pendingData : []);
       })
       .catch(() => toast.error("Failed to load HR performance data"));
   }, []);
@@ -263,8 +284,66 @@ export default function HROfficerPerformancePage() {
     }
   };
 
-  const handlePushToPayslip = async (id: string) => {
+  const handleTerminatePip = async () => {
+    if (!terminatePipId) return;
+    setTerminating(true);
     try {
+      const res = await authFetch(`${API_BASE_URL}/performance/pip/${terminatePipId}/terminate`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: terminateReason }),
+      });
+      if (!res.ok) throw new Error((await res.json()).message);
+      setTerminateModalOpen(false);
+      setTerminateReason("");
+      setTerminatePipId(null);
+      toast.success(`Termination processed — ${terminateEmployeeName} moved to Offboarding`);
+    } catch (err: any) {
+      toast.error(err.message || "Failed to process termination");
+    } finally {
+      setTerminating(false);
+    }
+  };
+
+  const handleSendReminders = async () => {
+    if (selectedForReminder.length === 0) return;
+    setSendingReminder(true);
+    try {
+      const res = await authFetch(`${API_BASE_URL}/performance/hr/reminders`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_ids: selectedForReminder }),
+      });
+      if (!res.ok) throw new Error((await res.json()).message);
+      setReminderModalOpen(false);
+      setSelectedForReminder([]);
+      toast.success(`Reminders sent to ${selectedForReminder.length} employee(s)`);
+    } catch (err: any) {
+      toast.error(err.message || "Failed to send reminders");
+    } finally {
+      setSendingReminder(false);
+    }
+  };
+
+  const handleTagPromotion = async (userId: string) => {
+    setTaggingId(userId);
+    try {
+      const res = await authFetch(`${API_BASE_URL}/performance/hr/promotion-candidates/${userId}/tag`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ notes: "" }),
+      });
+      if (!res.ok) throw new Error((await res.json()).message);
+      setPromotionCandidates(prev => prev.map(c => c.user_id === userId ? { ...c, promotion_tagged: true } : c));
+      toast.success("Employee tagged as promotion candidate");
+    } catch (err: any) {
+      toast.error(err.message || "Failed to tag");
+    } finally {
+      setTaggingId(null);
+    }
+  };
+
+  const handlePushToPayslip = async (id: string) => {    try {
       await authFetch(`${API_BASE_URL}/performance/rewards/${id}/sync`, { method: "PATCH" });
       setCbOutcomes(prev => prev.map(o => o.id === id ? { ...o, status: "Pushed" } : o));
       toast.success("Pushed to payslip");
@@ -483,6 +562,165 @@ export default function HROfficerPerformancePage() {
           </Button>
         </div>
       </Card>
+
+      {/* ── Promotion Candidates ──────────────────────────────── */}
+      <Card className="border-border overflow-hidden">
+        <div className="p-6 border-b border-border">
+          <p className="text-base font-bold">Promotion Candidates</p>
+          <p className="text-xs text-muted-foreground mt-0.5">Employees rated 4+ at year-end — eligible for promotion</p>
+        </div>
+        <div className="divide-y divide-border">
+          {promotionCandidates.length === 0 ? (
+            <p className="text-xs text-muted-foreground text-center py-8">No promotion-eligible employees found for this cycle.</p>
+          ) : promotionCandidates.map(c => (
+            <div key={c.user_id} className="p-5 flex items-center gap-4 hover:bg-muted/20 transition-colors">
+              <div className="w-10 h-10 rounded-full bg-primary flex items-center justify-center text-white font-bold text-sm shrink-0">{c.avatar}</div>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-bold">{c.name}</p>
+                <p className="text-xs text-muted-foreground">{c.role} · Rating {c.scale_rating}/5 · {c.rating_status}</p>
+              </div>
+              {c.promotion_tagged ? (
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[10px] font-bold bg-green-50 text-green-700 border border-green-200">
+                  <DollarSign className="h-3 w-3" /> Tagged
+                </span>
+              ) : (
+                <Button size="sm" variant="outline" className="gap-1.5 text-xs shrink-0" disabled={taggingId === c.user_id} onClick={() => handleTagPromotion(c.user_id)}>
+                  {taggingId === c.user_id ? "Tagging..." : "Tag Candidate"}
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+      </Card>
+
+      {/* ── Pending Submissions & Reminders ──────────────────── */}
+      <Card className="border-border overflow-hidden">
+        <div className="p-6 border-b border-border flex items-start justify-between">
+          <div>
+            <p className="text-base font-bold">Pending Submissions</p>
+            <p className="text-xs text-muted-foreground mt-0.5">Employees who have not submitted for the current stage</p>
+          </div>
+          {pendingSubmissions.length > 0 && (
+            <Button size="sm" className="gap-1.5 shrink-0" onClick={() => { setSelectedForReminder(pendingSubmissions.map(p => p.user_id)); setReminderModalOpen(true); }}>
+              <AlertTriangle className="h-3.5 w-3.5" /> Send Reminders
+            </Button>
+          )}
+        </div>
+        <div className="divide-y divide-border">
+          {pendingSubmissions.length === 0 ? (
+            <p className="text-xs text-muted-foreground text-center py-8">All employees are up to date.</p>
+          ) : pendingSubmissions.map(p => (
+            <div key={p.user_id} className="px-6 py-4 flex items-center gap-4 hover:bg-muted/20 transition-colors">
+              <div className="w-8 h-8 rounded-full bg-amber-100 flex items-center justify-center text-amber-700 font-bold text-xs shrink-0">
+                {p.name?.split(" ").map((n: string) => n[0]).join("").toUpperCase().slice(0, 2) || "?"}
+              </div>
+              <div className="flex-1">
+                <p className="text-sm font-bold">{p.name}</p>
+                <p className="text-xs text-muted-foreground">{p.role} · Stage: {p.stage}</p>
+              </div>
+              <button
+                onClick={() => { setSelectedForReminder([p.user_id]); setReminderModalOpen(true); }}
+                className="text-[10px] font-bold text-primary hover:underline"
+              >
+                Send Reminder
+              </button>
+            </div>
+          ))}
+        </div>
+      </Card>
+
+      {/* ── PIP Termination ───────────────────────────────────── */}
+      {approvals.filter(a => a.type === "PIP" && a.status === "Approved").length > 0 && (
+        <Card className="border-red-200 bg-red-50/30 overflow-hidden">
+          <div className="p-6 border-b border-red-200">
+            <p className="text-base font-bold text-red-900">PIP Failure Terminations</p>
+            <p className="text-xs text-red-700 mt-0.5">Employees whose 2nd PIP has been recommended for termination</p>
+          </div>
+          <div className="divide-y divide-red-100">
+            {approvals.filter(a => a.type === "PIP" && a.status === "Approved").map(item => (
+              <div key={item.id} className="p-5 flex items-center gap-4">
+                <div className="flex-1">
+                  <p className="text-sm font-bold">{item.employee}</p>
+                  <p className="text-xs text-muted-foreground mt-0.5">{item.metadata}</p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  className="shrink-0 gap-1.5"
+                  onClick={() => { setTerminatePipId(item.id); setTerminateEmployeeName(item.employee); setTerminateModalOpen(true); }}
+                >
+                  Process Termination
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {/* ── Terminate Modal ───────────────────────────────────── */}
+      <Dialog open={terminateModalOpen} onOpenChange={setTerminateModalOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-red-700">Process Termination</DialogTitle>
+            <p className="text-xs text-muted-foreground">This will mark the employee for offboarding and trigger the Offboarding module.</p>
+          </DialogHeader>
+          <div className="space-y-4 pt-2">
+            <div className="p-3 bg-red-50 border border-red-200 rounded-xl">
+              <p className="text-xs text-red-800 font-semibold">Employee: {terminateEmployeeName}</p>
+              <p className="text-xs text-red-700 mt-1">Status will change to <strong>Offboarding</strong>. This action triggers the Offboarding module touchpoint.</p>
+            </div>
+            <div>
+              <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wide mb-2 block">Termination Reason</label>
+              <Textarea
+                value={terminateReason}
+                onChange={e => setTerminateReason(e.target.value)}
+                placeholder="e.g. Failed 2nd PIP — continued underperformance..."
+                className="resize-none h-20"
+              />
+            </div>
+            <div className="flex gap-2">
+              <Button variant="destructive" className="flex-1" disabled={terminating} onClick={handleTerminatePip}>
+                {terminating ? "Processing..." : "Confirm Termination"}
+              </Button>
+              <Button variant="outline" onClick={() => setTerminateModalOpen(false)}>Cancel</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── Reminder Modal ────────────────────────────────────── */}
+      <Dialog open={reminderModalOpen} onOpenChange={setReminderModalOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Send Reminder Notifications</DialogTitle>
+            <p className="text-xs text-muted-foreground">Notify selected employees to complete their pending submission.</p>
+          </DialogHeader>
+          <div className="space-y-4 pt-2">
+            <div className="max-h-48 overflow-y-auto space-y-2 border border-border rounded-xl p-3">
+              {pendingSubmissions.map(p => (
+                <div key={p.user_id} className="flex items-center gap-3">
+                  <input
+                    type="checkbox"
+                    checked={selectedForReminder.includes(p.user_id)}
+                    onChange={e => setSelectedForReminder(prev => e.target.checked ? [...prev, p.user_id] : prev.filter(id => id !== p.user_id))}
+                    className="accent-primary"
+                  />
+                  <div>
+                    <p className="text-sm font-semibold">{p.name}</p>
+                    <p className="text-xs text-muted-foreground">{p.stage}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="flex gap-2">
+              <Button className="flex-1" disabled={selectedForReminder.length === 0 || sendingReminder} onClick={handleSendReminders}>
+                {sendingReminder ? "Sending..." : `Send to ${selectedForReminder.length} employee(s)`}
+              </Button>
+              <Button variant="outline" onClick={() => setReminderModalOpen(false)}>Cancel</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* ── Log Violation Modal ───────────────────────────────── */}
       <Dialog open={violationModalOpen} onOpenChange={setViolationModalOpen}>

@@ -141,6 +141,13 @@ export default function EmployeePerformancePage() {
   const [proposeOpen, setProposeOpen] = useState(false);
   const [reviewOpen, setReviewOpen] = useState(false);
 
+  // Self-assessment state
+  const [selfAssessOpen, setSelfAssessOpen] = useState(false);
+  const [selfAssessGoals, setSelfAssessGoals] = useState<{ perf_goals_id: string; title: string; category: string; completed: boolean; self_notes: string }[]>([]);
+  const [selfComments, setSelfComments] = useState("");
+  const [selfAssessSubmitted, setSelfAssessSubmitted] = useState(false);
+  const [selfAssessSubmitting, setSelfAssessSubmitting] = useState(false);
+
   const [newGoal, setNewGoal] = useState({
     title: "", category: "FINANCIAL" as BSCCategory,
     kpi: "", target: "", deadline: "",
@@ -157,16 +164,29 @@ export default function EmployeePerformancePage() {
       authFetch(`${API_BASE_URL}/performance/goals/my`).then(r => r.json()),
       authFetch(`${API_BASE_URL}/performance/evaluations/my`).then(r => r.json()),
       authFetch(`${API_BASE_URL}/performance/evaluations/my/history`).then(r => r.json()),
+      authFetch(`${API_BASE_URL}/performance/evaluations/self-assessment/my`).then(r => r.json()).catch(() => null),
     ])
-      .then(([dash, goalsData, evalData, histData]) => {
+      .then(([dash, goalsData, evalData, histData, selfData]) => {
         setDashboard(dash);
-        setGoals(Array.isArray(goalsData) ? goalsData : []);
+        const goalList = Array.isArray(goalsData) ? goalsData : [];
+        setGoals(goalList);
         if (Array.isArray(evalData) && evalData.length > 0) {
           const ev = evalData.find((e: any) => e.review_period === "MID_YEAR") || evalData[0];
           setEvaluation(ev);
           setHasAcknowledged(!!ev?.employee_acknowledged_at);
         }
         setHistory(Array.isArray(histData) ? histData : []);
+        if (selfData && !selfData.message && !selfData.error) {
+          setSelfAssessSubmitted(selfData.status === "SUBMITTED");
+          if (Array.isArray(selfData.goal_results)) {
+            setSelfAssessGoals(selfData.goal_results.map((gr: any) => ({
+              perf_goals_id: gr.perf_goals_id, title: gr.title || "", category: gr.category || "", completed: gr.completed, self_notes: gr.self_notes || "",
+            })));
+          }
+          setSelfComments(selfData.self_comments || "");
+        } else if (goalList.length > 0) {
+          setSelfAssessGoals(goalList.map((g: any) => ({ perf_goals_id: g.id, title: g.title, category: g.category, completed: false, self_notes: "" })));
+        }
       })
       .catch(() => toast.error("Failed to load performance data"))
       .finally(() => setLoading(false));
@@ -254,6 +274,26 @@ export default function EmployeePerformancePage() {
     }
   };
 
+  const handleSubmitSelfAssessment = async () => {
+    if (selfAssessGoals.length === 0) { toast.error("No goals to assess"); return; }
+    setSelfAssessSubmitting(true);
+    try {
+      const res = await authFetch(`${API_BASE_URL}/performance/evaluations/self-assessment`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ goal_results: selfAssessGoals, self_comments: selfComments }),
+      });
+      if (!res.ok) throw new Error((await res.json()).message);
+      setSelfAssessSubmitted(true);
+      setSelfAssessOpen(false);
+      toast.success("Year-end self-assessment submitted");
+    } catch (err: any) {
+      toast.error(err.message || "Failed to submit self-assessment");
+    } finally {
+      setSelfAssessSubmitting(false);
+    }
+  };
+
   const handleDownloadHistory = (h: { year: string; score: string; label: string }) => {
     const csv = ["Year,Cycle,Score,Label,Status", `${h.year},ANNUAL,${h.score},${h.label},PASS`].join("\n");
     const a = Object.assign(document.createElement("a"), {
@@ -324,11 +364,33 @@ export default function EmployeePerformancePage() {
           <div className="relative flex justify-between">
             <StepNode label="Goal Setting"    num={1} completed={goals.length > 0} />
             <StepNode label="Mid-Year Review" num={2} completed={hasAcknowledged} active={!!evaluation && !hasAcknowledged} />
-            <StepNode label="Year-End Review" num={3} active={hasAcknowledged} />
+            <StepNode label="Year-End Review" num={3} active={hasAcknowledged && !selfAssessSubmitted} completed={selfAssessSubmitted} />
             <StepNode label="Outcomes"        num={4} />
           </div>
         </div>
       </Card>
+
+      {/* ── Year-End Self-Assessment CTA ─────────────────────── */}
+      {hasAcknowledged && (
+        <Card className={`p-5 border-2 ${selfAssessSubmitted ? "border-green-200 bg-green-50/30" : "border-primary/30 bg-primary/5"}`}>
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className={`p-2 rounded-lg ${selfAssessSubmitted ? "bg-green-100" : "bg-primary/10"}`}>
+                <CheckCircle2 className={`h-5 w-5 ${selfAssessSubmitted ? "text-green-600" : "text-primary"}`} />
+              </div>
+              <div>
+                <p className="text-sm font-bold">{selfAssessSubmitted ? "Year-End Self-Assessment Submitted" : "Year-End Self-Assessment Ready"}</p>
+                <p className="text-xs text-muted-foreground mt-0.5">{selfAssessSubmitted ? "Your assessment has been sent to your manager for review." : "Rate your own achievements against each goal for the year-end evaluation."}</p>
+              </div>
+            </div>
+            {!selfAssessSubmitted && (
+              <Button size="sm" className="shrink-0 gap-1.5" onClick={() => setSelfAssessOpen(true)}>
+                <Plus className="h-3.5 w-3.5" /> Start Assessment
+              </Button>
+            )}
+          </div>
+        </Card>
+      )}
 
       {/* ── Main Content Grid ────────────────────────────────── */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -688,6 +750,64 @@ export default function EmployeePerformancePage() {
             <div className="flex gap-2">
               <Button className="flex-1" onClick={handleSubmitPipUpdate} disabled={!pipUpdateText.trim()}>Submit Update</Button>
               <Button variant="outline" onClick={() => setPipUpdateOpen(false)}>Cancel</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      {/* ── Year-End Self-Assessment Modal ───────────────────── */}
+      <Dialog open={selfAssessOpen} onOpenChange={setSelfAssessOpen}>
+        <DialogContent className="max-w-lg max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Year-End Self-Assessment</DialogTitle>
+            <p className="text-xs text-muted-foreground">Check off each goal you completed, add notes, and submit for manager review</p>
+          </DialogHeader>
+          <div className="space-y-4 pt-2">
+            <div className="bg-muted/20 rounded-xl p-4 border border-border">
+              <p className="text-xs font-bold uppercase tracking-wide mb-3">Goal Achievement Checklist</p>
+              {selfAssessGoals.length === 0 ? (
+                <p className="text-xs text-muted-foreground text-center py-4">No goals found for this cycle.</p>
+              ) : (
+                <div className="space-y-4">
+                  {selfAssessGoals.map((g, i) => (
+                    <div key={g.perf_goals_id} className="space-y-2">
+                      <button
+                        onClick={() => setSelfAssessGoals(prev => prev.map((x, xi) => xi === i ? { ...x, completed: !x.completed } : x))}
+                        className="w-full flex items-start gap-3 text-left"
+                      >
+                        <div className={`w-5 h-5 rounded-md border-2 flex items-center justify-center shrink-0 mt-0.5 transition-colors ${g.completed ? "bg-primary border-primary" : "border-border bg-white"}`}>
+                          {g.completed && <Check className="h-3 w-3 text-white" />}
+                        </div>
+                        <div className="flex-1">
+                          <p className={`text-sm font-semibold ${g.completed ? "text-foreground" : "text-muted-foreground"}`}>{g.title}</p>
+                          <span className="text-[9px] font-bold text-muted-foreground bg-muted px-1.5 py-0.5 rounded">{g.category}</span>
+                        </div>
+                      </button>
+                      <Textarea
+                        placeholder="Self-notes on this goal (optional)..."
+                        value={g.self_notes}
+                        onChange={e => setSelfAssessGoals(prev => prev.map((x, xi) => xi === i ? { ...x, self_notes: e.target.value } : x))}
+                        className="resize-none h-14 text-xs ml-8"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div>
+              <label className="text-[10px] font-bold text-muted-foreground uppercase tracking-wide mb-2 block">Overall Self-Comments</label>
+              <Textarea
+                value={selfComments}
+                onChange={e => setSelfComments(e.target.value)}
+                placeholder="Summarise your year-end performance in your own words..."
+                className="resize-none h-24"
+              />
+            </div>
+            <div className="flex gap-2">
+              <Button className="flex-1" onClick={handleSubmitSelfAssessment} disabled={selfAssessSubmitting || selfAssessGoals.length === 0}>
+                {selfAssessSubmitting ? "Submitting..." : "Submit Self-Assessment"}
+              </Button>
+              <Button variant="outline" onClick={() => setSelfAssessOpen(false)}>Cancel</Button>
             </div>
           </div>
         </DialogContent>

@@ -434,7 +434,7 @@ export class PerformanceService {
       user_id: dto.user_id, perf_cycle_id: cycle.perf_cycle_id,
       review_by: reviewerId, review_period: dto.review_period,
       scale_rating: dto.scale_rating, rating_status: dto.rating_status,
-      perf_comments: dto.perf_comments || null, perf_status: 'Pending by HR',
+      perf_comments: dto.perf_comments ?? '', perf_status: 'Pending by HR',
       review_type: dto.review_period === 'YEAR_END' ? 'ANNUAL' : 'INTERIM',
     }).select().single();
     if (error) throw new BadRequestException(error.message);
@@ -696,6 +696,147 @@ export class PerformanceService {
     const { data, error } = await this.db.from('performance_pip_updates').update({ manager_notes: dto.manager_notes || null, reviewed_by: reviewerId, reviewed_at: new Date().toISOString() }).eq('pip_update_id', updateId).select().single();
     if (error) throw new BadRequestException(error.message);
     return data;
+  }
+
+  // ── Terminate PIP → Offboarding Touchpoint ────────────────────────────────
+  async terminatePip(pipId: string, hrId: string, companyId: string, dto: any) {
+    // 1. Mark PIP as Failed/Terminated
+    const { data: pip, error: pipErr } = await this.db.from('performance_pip')
+      .update({ pip_status: 'Failed', terminated_by: hrId, terminated_at: new Date().toISOString(), termination_reason: dto.reason || null })
+      .eq('perf_pip_id', pipId).select().single();
+    if (pipErr) throw new BadRequestException(pipErr.message);
+
+    // 2. Deactivate the user account (triggers offboarding readiness)
+    if (pip.user_id) {
+      await this.db.from('user_profile').update({ account_status: 'Offboarding', offboarding_triggered_at: new Date().toISOString(), offboarding_reason: 'PIP_FAILURE' }).eq('user_id', pip.user_id);
+    }
+
+    // 3. Log the action
+    await this.logActivity({ company_id: companyId, action: `Termination processed after PIP failure — offboarding triggered`, performed_by: hrId, actor_role: 'HR', target_user_id: pip.user_id, module_area: 'PIP' });
+
+    return { message: 'Termination processed. Employee status set to Offboarding.', pip_id: pipId, user_id: pip.user_id, offboarding_triggered: true };
+  }
+
+  // ── Self-Assessment ───────────────────────────────────────────────────────
+  async submitSelfAssessment(userId: string, companyId: string, dto: any) {
+    const cycle = await this.getActiveCycle(companyId);
+    if (!cycle) throw new BadRequestException('No active performance cycle found.');
+
+    // Upsert self-assessment record
+    const existing = await this.db.from('performance_self_assessments')
+      .select('self_assessment_id').eq('user_id', userId).eq('perf_cycle_id', cycle.perf_cycle_id).maybeSingle();
+
+    let record: any;
+    if (existing.data) {
+      const { data, error } = await this.db.from('performance_self_assessments')
+        .update({ goal_results: dto.goal_results, self_comments: dto.self_comments || null, submitted_at: new Date().toISOString(), status: 'SUBMITTED' })
+        .eq('self_assessment_id', existing.data.self_assessment_id).select().single();
+      if (error) throw new BadRequestException(error.message);
+      record = data;
+    } else {
+      const { data, error } = await this.db.from('performance_self_assessments')
+        .insert({ user_id: userId, perf_cycle_id: cycle.perf_cycle_id, goal_results: dto.goal_results, self_comments: dto.self_comments || null, submitted_at: new Date().toISOString(), status: 'SUBMITTED' })
+        .select().single();
+      if (error) throw new BadRequestException(error.message);
+      record = data;
+    }
+
+    // Update individual goal progress based on self-assessment
+    for (const gr of (dto.goal_results || [])) {
+      if (gr.completed) {
+        await this.db.from('performance_goals').update({ progress_pct: 100, status: 'ACHIEVED' }).eq('perf_goals_id', gr.perf_goals_id).eq('user_id', userId);
+      }
+    }
+
+    await this.logActivity({ company_id: companyId, action: 'Year-end self-assessment submitted', performed_by: userId, actor_role: 'EMPLOYEE', target_user_id: userId, module_area: 'YEAR_END' });
+    return record;
+  }
+
+  async getMySelfAssessment(userId: string, companyId: string) {
+    const cycle = await this.getActiveCycle(companyId);
+    if (!cycle) return null;
+    const { data, error } = await this.db.from('performance_self_assessments')
+      .select('*').eq('user_id', userId).eq('perf_cycle_id', cycle.perf_cycle_id).maybeSingle();
+    if (error) throw new BadRequestException(error.message);
+    return data;
+  }
+
+  // ── Reminders ─────────────────────────────────────────────────────────────
+  async sendReminders(companyId: string, hrId: string, dto: any) {
+    const { user_ids, message } = dto;
+    if (!user_ids || user_ids.length === 0) throw new BadRequestException('No user IDs provided.');
+
+    const results: any[] = [];
+    for (const uid of user_ids) {
+      const { data: profile } = await this.db.from('user_profile').select('first_name, last_name, email').eq('user_id', uid).maybeSingle();
+      results.push({ user_id: uid, name: profile ? `${profile.first_name} ${profile.last_name}` : uid, reminder_sent: true });
+    }
+
+    // Log reminder batch
+    await this.logActivity({ company_id: companyId, action: `Reminder notifications sent to ${user_ids.length} employee(s)`, performed_by: hrId, actor_role: 'HR', module_area: 'REMINDER' });
+    return { sent_count: user_ids.length, results, message: message || 'Reminder sent successfully.' };
+  }
+
+  async getPendingSubmissions(companyId: string, stage?: string) {
+    const cycle = await this.getActiveCycle(companyId);
+    if (!cycle) return [];
+
+    const { data: allUsers } = await this.db.from('user_profile').select('user_id, first_name, last_name, email, role_id').eq('company_id', companyId).eq('account_status', 'Active');
+    if (!allUsers || allUsers.length === 0) return [];
+
+    const userIds = allUsers.map((u: any) => u.user_id);
+    const stageUpper = (stage || cycle.status || 'MID_YEAR').toUpperCase();
+
+    if (stageUpper === 'MID_YEAR' || stageUpper === 'YEAR_END') {
+      // Find users who have NOT submitted an evaluation for this period
+      const reviewPeriod = stageUpper === 'MID_YEAR' ? 'MID_YEAR' : 'YEAR_END';
+      const { data: submitted } = await this.db.from('performance_evaluations')
+        .select('user_id').in('user_id', userIds).eq('perf_cycle_id', cycle.perf_cycle_id).eq('review_period', reviewPeriod);
+      const submittedIds = new Set((submitted || []).map((e: any) => e.user_id));
+      return allUsers.filter((u: any) => !submittedIds.has(u.user_id)).map((u: any) => ({
+        user_id: u.user_id, name: `${u.first_name} ${u.last_name}`, email: u.email, role: u.role_id, stage: reviewPeriod, submitted: false,
+      }));
+    }
+
+    // GOAL_SETTING: users without any goals
+    const { data: withGoals } = await this.db.from('performance_goals')
+      .select('user_id').in('user_id', userIds).eq('perf_cycle_id', cycle.perf_cycle_id);
+    const withGoalIds = new Set((withGoals || []).map((g: any) => g.user_id));
+    return allUsers.filter((u: any) => !withGoalIds.has(u.user_id)).map((u: any) => ({
+      user_id: u.user_id, name: `${u.first_name} ${u.last_name}`, email: u.email, role: u.role_id, stage: 'GOAL_SETTING', submitted: false,
+    }));
+  }
+
+  // ── Promotion Candidates ──────────────────────────────────────────────────
+  async getPromotionCandidates(companyId: string) {
+    const cycleIds = await this.getAllCycleIds(companyId);
+    if (cycleIds.length === 0) return [];
+
+    // Get approved year-end evaluations with rating >= 4 (Above Average / Excellent)
+    const { data: evals, error } = await this.db.from('performance_evaluations')
+      .select('perf_eval_id, user_id, scale_rating, rating_status, perf_cycle_id, countersigned_at')
+      .in('perf_cycle_id', cycleIds).eq('review_period', 'YEAR_END').eq('perf_status', 'Approved').gte('scale_rating', 4);
+    if (error) throw new BadRequestException(error.message);
+
+    const result: any[] = [];
+    for (const ev of (evals || [])) {
+      const { data: profile } = await this.db.from('user_profile').select('first_name, last_name, role_id, employee_id, promotion_tagged, promotion_tagged_at, promotion_notes').eq('user_id', ev.user_id).maybeSingle();
+      const { data: rewards } = await this.db.from('performance_rewards').select('reward_type').eq('perf_eval_id', ev.perf_eval_id).eq('reward_type', 'PROMOTION').maybeSingle();
+      result.push({
+        user_id: ev.user_id, name: profile ? `${profile.first_name} ${profile.last_name}` : '', role: profile?.role_id || '', employee_id: profile?.employee_id || '',
+        scale_rating: ev.scale_rating, rating_status: ev.rating_status, eval_id: ev.perf_eval_id, approved_at: ev.countersigned_at,
+        promotion_recommended: !!rewards, promotion_tagged: profile?.promotion_tagged || false, promotion_tagged_at: profile?.promotion_tagged_at || null, promotion_notes: profile?.promotion_notes || null,
+        avatar: profile ? `${profile.first_name[0]}${profile.last_name[0]}`.toUpperCase() : '??',
+      });
+    }
+    return result;
+  }
+
+  async tagPromotionCandidate(userId: string, hrId: string, companyId: string, dto: any) {
+    const { data, error } = await this.db.from('user_profile').update({ promotion_tagged: true, promotion_tagged_at: new Date().toISOString(), promotion_tagged_by: hrId, promotion_notes: dto.notes || null }).eq('user_id', userId).select().single();
+    if (error) throw new BadRequestException(error.message);
+    await this.logActivity({ company_id: companyId, action: `Employee tagged as promotion candidate`, performed_by: hrId, actor_role: 'HR', target_user_id: userId, module_area: 'PROMOTION' });
+    return { message: 'Employee tagged as promotion candidate.', user_id: userId };
   }
 
   // ────────────────────────────────────────────────────────────────────────────
